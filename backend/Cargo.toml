@@ -1,0 +1,7 @@
+[package]
+name = "bio-signal-lab"
+version = "0.1.0"
+edition = "2021"
+description = "Plateforme complète de traitement et d'analyse de signaux physiologiques"
+
+[dependencies]
