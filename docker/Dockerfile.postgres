@@ -1,0 +1,7 @@
+FROM timescale/timescaledb:latest-pg16
+ENV POSTGRES_PASSWORD=postgres
+ENV POSTGRES_USER=postgres
+ENV POSTGRES_DB=bio_signals
+COPY postgres/init.sql /docker-entrypoint-initdb.d/01-init.sql
+EXPOSE 5432
+CMD ["postgres"]

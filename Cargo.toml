@@ -1,11 +1,13 @@
 [workspace]
 resolver = "2"
-members = [
-    "backend",
-    "backend/signal-core",
-    "backend/api-server",
-    "python/pyo3-signal",
-]
+members = ["backend", "backend/signal-core", "backend/api-server", "python/pyo3-signal"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Bio Signal Lab - Plateforme complète de traitement et d'analyse de signaux physiologiques"
+repository = "https://github.com/your-org/bio-signal-lab"
 
 [workspace.dependencies]
 tokio = { version = "1.40", features = ["full"] }
@@ -13,8 +15,8 @@ tokio-stream = "0.1"
 serde = { version = "1.0", features = ["derive"] }
 uuid = { version = "1.11", features = ["v4"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-axum = { version = "0.8", features = ["ws", "json"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+axum = { version = "0.8", features = ["ws", "json", "macros"] }
 thiserror = "2"
 anyhow = "1"
 derive_more = "1"

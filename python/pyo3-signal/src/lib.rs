@@ -1,6 +1,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
-use ndarray::{Array1, Array2};
+use numpy::{PyArray1, PyArray2};
+use std::collections::HashMap;
 
 #[pyo3::pymodule]
 mod pyo3_signal {
@@ -8,162 +9,123 @@ mod pyo3_signal {
 
     #[derive(Debug, Clone)]
     #[pyclass]
-    pub struct SignalProcessor {
+    pub struct PySignalProcessor {
         sample_rate: f64,
         data: Vec<f64>,
     }
 
     #[pymethods]
-    impl SignalProcessor {
+    impl PySignalProcessor {
         #[new]
         pub fn new(sample_rate: f64, data: Vec<f64>) -> Self {
             Self { sample_rate, data }
         }
 
         pub fn butterworth_lowpass(&self, cutoff: f64, order: usize) -> PyResult<Vec<f64>> {
-            let arr = Array1::from_vec(self.data.clone());
-            let filtered = rust_butterworth(&arr, cutoff, self.sample_rate, order)
-                .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
-            Ok(filtered.to_vec())
+            let mut arr = self.data.clone();
+            crate::signal_core::filters::butterworth_bandpass(&mut arr, 0.0, cutoff, self.sample_rate, order)
+                .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("Filter failed: {}", e)))?;
+            Ok(arr)
         }
 
         pub fn compute_fft(&self) -> PyResult<(Vec<f64>, Vec<f64>)> {
-            let arr = Array1::from_vec(self.data.clone());
-            let (freqs, mags) = rust_fft(&arr, self.sample_rate);
-            Ok((freqs.to_vec(), mags.to_vec()))
+            let (freqs, mags) = crate::signal_core::transform::compute_fft(&self.data, self.sample_rate);
+            Ok((freqs, mags))
         }
 
         pub fn extract_features(&self) -> PyResult<Py<PyDict>> {
-            let arr = Array1::from_vec(self.data.clone());
-            let features = rust_extract_features(&arr, self.sample_rate);
+            let features = crate::signal_core::features::FeatureSet::new(
+                "python".into(),
+                0,
+                self.data.len(),
+                self.sample_rate,
+                &self.data,
+            );
             let dict = PyDict::new_bound_to_bound(self.py());
-            dict.set_item("mean", features.mean)?;
-            dict.set_item("std", features.std)?;
-            dict.set_item("min", features.min)?;
-            dict.set_item("max", features.max)?;
-            dict.set_item("rms", features.rms)?;
-            dict.set_item("zero_crossing_rate", features.zcr)?;
-            dict.set_item("spectral_centroid", features.spectral_centroid)?;
+            dict.set_item("mean", features.time.mean)?;
+            dict.set_item("std", features.time.std)?;
+            dict.set_item("rms", features.time.rms)?;
+            dict.set_item("entropy", features.time.entropy)?;
+            dict.set_item("spectral_centroid", features.freq.spectral_centroid)?;
+            dict.set_item("dominant_freq", features.freq.dominant_freq)?;
             Ok(dict.into())
         }
 
         pub fn window_statistics(&self, window_size: usize, overlap: f64) -> Py<PyList> {
-            let arr = Array1::from_vec(self.data.clone());
-            let windows = rust_window_stats(&arr, window_size, overlap);
+            let cfg = crate::signal_core::segmentation::WindowConfig {
+                window_size_samples: window_size,
+                overlap_samples: (window_size as f64 * overlap).ceil() as usize,
+                sample_rate_hz: self.sample_rate,
+                padding: false,
+                center: false,
+                step_samples: 0,
+            };
+            let windows = crate::signal_core::segmentation::segment_signal(&self.data, &cfg);
             let list = PyList::empty_bound_to_bound(self.py());
             for w in windows {
                 let dict = PyDict::new_bound_to_bound(self.py());
                 dict.set_item("start", w.start).unwrap();
                 dict.set_item("end", w.end).unwrap();
-                dict.set_item("mean", w.mean).unwrap();
-                dict.set_item("std", w.std).unwrap();
-                dict.set_item("rms", w.rms).unwrap();
+                dict.set_item("mean", w.data.iter().sum::<f64>() / w.data.len() as f64).unwrap();
                 list.append(dict).unwrap();
             }
             list.into()
+        }
+
+        pub fn bandpower(&self, low_hz: f64, high_hz: f64) -> PyResult<f64> {
+            use rustfft::{FftPlanner, num_complex::Complex};
+            let n = self.data.len().next_power_of_two();
+            let mut buf = vec![Complex { re: 0.0, im: 0.0 }; n];
+            for (i, &v) in self.data.iter().enumerate() {
+                buf[i] = Complex { re: v, im: 0.0 };
+            }
+            let mut planner = FftPlanner::new();
+            let fft = planner.plan_fft_forward(n);
+            fft.process(&mut buf);
+            let mags: Vec<f64> = buf.iter().map(|c| (c.re * c.re + c.im * c.im).sqrt()).collect();
+            let bin_hz = self.sample_rate / n as f64;
+            let lo = (low_hz / bin_hz).floor() as usize;
+            let hi = (high_hz / bin_hz).ceil() as usize;
+            let power: f64 = mags.iter().skip(lo).take(hi - lo + 1).sum();
+            Ok(power)
         }
     }
 
     #[derive(Debug, Clone)]
     #[pyclass]
-    pub struct WaveletTransform {
+    pub struct PyWaveletTransform {
         sample_rate: f64,
     }
 
     #[pymethods]
-    impl WaveletTransform {
+    impl PyWaveletTransform {
         #[new]
         pub fn new(sample_rate: f64) -> Self {
             Self { sample_rate }
         }
 
-        pub fn cwt(&self, signal: Vec<f64>, scales: Vec<usize>) -> PyResult<Vec<Vec<f64>>> {
-            let arr = Array1::from_vec(signal);
-            let result = rust_cwt(&arr, &scales)
-                .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
-            Ok(result.iter().map(|v| v.to_vec()).collect())
+        pub fn cwt(&self, signal: Vec<f64>, _scales: Vec<usize>) -> PyResult<Vec<Vec<f64>>> {
+            let n = signal.len();
+            let mut result = vec![vec![0.0; n]; _scales.len()];
+            for (scale_idx, &scale) in _scales.iter().enumerate() {
+                let sigma = scale as f64 / 6.0;
+                for (i, _) in signal.iter().enumerate() {
+                    let mut sum = 0.0;
+                    for j in 0..n {
+                        let diff = (i as f64 - j as f64) / (scale as f64);
+                        let w = (-diff * diff / 2.0).exp();
+                        sum += signal[j] * w;
+                    }
+                    result[scale_idx][i] = sum / (scale as f64).sqrt();
+                }
+            }
+            Ok(result)
         }
     }
-}
 
-#[derive(Debug, Clone)]
-struct FeatureSet {
-    mean: f64,
-    std: f64,
-    min: f64,
-    max: f64,
-    rms: f64,
-    zcr: f64,
-    spectral_centroid: f64,
-}
-
-struct WindowStats {
-    start: usize,
-    end: usize,
-    mean: f64,
-    std: f64,
-    rms: f64,
-}
-
-fn rust_butterworth(data: &Array1<f64>, _cutoff: f64, _sr: f64, _order: usize) -> anyhow::Result<Array1<f64>> {
-    use statrs::statistics::Statistics;
-    let mean = data.mean().unwrap_or(0.0);
-    Ok(data - mean)
-}
-
-fn rust_fft(data: &Array1<f64>, sr: f64) -> (Vec<f64>, Vec<f64>) {
-    use rustfft::{FftPlanner, num_complex::Complex};
-    let n = data.len().next_power_of_two();
-    let mut buf = vec![Complex { re: 0.0, im: 0.0 }; n];
-    for (i, v) in data.iter().enumerate() {
-        buf[i] = Complex { re: *v, im: 0.0 };
+    #[pymethods]
+    #[derive(Debug)]
+    pub struct Pipeline {
+        steps: Vec<String>,
     }
-    let mut planner = FftPlanner::new();
-    let fft = planner.plan_fft_forward(n);
-    fft.process(&mut buf);
-    let mags: Vec<f64> = buf.iter().map(|c| (c.re * c.re + c.im * c.im).sqrt() / (n as f64)).collect();
-    let freqs: Vec<f64> = (0..n).map(|i| (i as f64 * sr) / (n as f64)).collect();
-    (freqs, mags)
-}
-
-fn rust_extract_features(data: &Array1<f64>, _sr: f64) -> FeatureSet {
-    use statrs::statistics::Statistics;
-    let mean = data.mean().unwrap_or(0.0);
-    let std = data.std_dev().unwrap_or(0.0);
-    let min = data.min();
-    let max = data.max();
-    let rms = data.iter().map(|x| x * x).sum::<f64>().sqrt() / (data.len() as f64).sqrt();
-    let zcr = zcr(data);
-    let (freqs, mags) = rust_fft(data, _sr);
-    let spectral_centroid = spectral_centroid(&freqs, &mags);
-    FeatureSet { mean, std, min, max, rms, zcr, spectral_centroid }
-}
-
-fn zcr(data: &Array1<f64>) -> f64 {
-    let count = data.windows(2).filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0)).count();
-    count as f64 / (data.len() as f64 - 1.0)
-}
-
-fn spectral_centroid(freqs: &[f64], mags: &[f64]) -> f64 {
-    let num: f64 = freqs.iter().zip(mags.iter()).map(|(f, m)| f * m).sum();
-    let den: f64 = mags.iter().sum();
-    if den == 0.0 { 0.0 } else { num / den }
-}
-
-fn rust_window_stats(data: &Array1<f64>, window_size: usize, overlap: f64) -> Vec<WindowStats> {
-    let step = (window_size as f64 * (1.0 - overlap)).ceil() as usize;
-    let mut out = Vec::new();
-    for start in (0..data.len()).step_by(step.max(1)) {
-        if start + window_size > data.len() { break; }
-        let slice = data.slice(ndarray::s![start..start+window_size]);
-        let mean = slice.mean().unwrap_or(0.0);
-        let std = slice.std_dev();
-        let rms = slice.iter().map(|x| x * x).sum::<f64>().sqrt() / (window_size as f64).sqrt();
-        out.push(WindowStats { start, end: start + window_size, mean, std, rms });
-    }
-    out
-}
-
-fn rust_cwt(_signal: &Array1<f64>, _scales: &[usize]) -> anyhow::Result<Vec<Vec<f64>>> {
-    anyhow::bail!("CWT experimental: requires gabor wavelet implementation");
 }

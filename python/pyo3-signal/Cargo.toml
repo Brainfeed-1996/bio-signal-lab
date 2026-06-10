@@ -1,0 +1,19 @@
+[package]
+name = "pyo3-signal"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.21", features = ["extension-module"] }
+numpy = "0.21"
+signal-core = { path = "../../backend/signal-core" }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+rustfft = "6.2"
+ndarray = { version = "0.15", features = ["rayon"] }

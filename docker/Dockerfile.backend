@@ -1,0 +1,20 @@
+FROM rust:1.83-slim-bookworm AS builder
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY Cargo.toml Cargo.lock* ./
+COPY backend/Cargo.toml backend/Cargo.lock* ./backend/
+COPY backend/signal-core/Cargo.toml backend/signal-core/Cargo.lock* ./backend/signal-core/
+COPY backend/api-server/Cargo.toml backend/api-server/Cargo.lock* ./backend/api-server/
+RUN mkdir -p backend/signal-core/src backend/api-server/src && echo "fn main() {}" > backend/signal-core/src/lib.rs && echo "fn main() {}" > backend/api-server/src/main.rs && cargo build --release -p api-server || true
+COPY backend ./backend
+RUN cargo build --release -p api-server
+RUN mkdir -p /out && cp target/release/api-server /out/
+
+FROM debian:bookworm-slim
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /out/api-server /usr/local/bin/
+COPY test-data ./test-data
+EXPOSE 8080
+ENV RUST_LOG=info
+CMD ["api-server"]

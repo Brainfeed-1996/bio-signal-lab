@@ -1,0 +1,40 @@
+# Rust
+/target
+**/*.rs.bk
+Cargo.lock
+
+# Node
+node_modules
+dist
+dist-ssr
+*.local
+
+# Python
+__pycache__
+*.pyc
+.pytest_cache
+.mypy_cache
+.venv
+venv
+dist
+*.egg-info
+
+# IDEs
+.vscode
+.idea
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+docker/*.log
+
+# Secrets
+.env
+.env.local
+*.pem
+*.key
